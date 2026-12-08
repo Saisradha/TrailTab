@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#193e31" />
+    <meta
+      name="description"
+      content="A group travel ledger for shared expenses, custom splits and recorded repayments."
+    />
+    <title>TrailTab • Trip ledger</title>
+    <link rel="icon" href="assets/trailtab.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="vendor/bootstrap-grid.min.css" />
+    <link rel="stylesheet" href="css/trail.css" />
+    <script defer src="js/ledger.js"></script>
+    <script defer src="js/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to ledger</a>
+    <header class="top">
+      <div class="wrap top-inner">
+        <a class="brand" href="#overview" aria-label="TrailTab overview"
+          ><img
+            src="assets/trailtab.svg"
+            width="35"
+            height="35"
+            alt=""
+          />TrailTab</a
+        >
+        <nav aria-label="Trip navigation">
+          <a href="#overview">Overview</a><a href="#expenses">Expenses</a
+          ><a href="#settlements">Settlements</a>
+        </nav>
+        <button
+          class="trip-tools"
+          type="button"
+          data-action="tools"
+          aria-label="Trip settings"
+        >
+          <span data-icon="sliders"></span><span>Trip settings</span>
+        </button>
+      </div>
+    </header>
+    <main class="wrap" id="content" tabindex="-1">
+      <p id="storage-warning" class="notice" role="alert" hidden></p>
+      <div id="dashboard"></div>
+    </main>
+    <footer class="wrap footer">
+      <span><span data-icon="mountain"></span> TrailTab</span
+      ><span id="save-status"></span>
+    </footer>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <div id="dialog-body"></div>
+    </dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <noscript>Enable JavaScript to use the trip ledger.</noscript>
+  </body>
+</html>
