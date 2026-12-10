@@ -74,7 +74,7 @@
     '<span class="visually-hidden"> pays </span><span>' +
     esc(name(to)) +
     "</span></span>";
-  let trip,
+  let book, trip,
     previous = null,
     canStore = true,
     corrupt = false,
@@ -86,132 +86,71 @@
     el.textContent = message;
     el.hidden = !message;
   }
-  function loadTrip(raw) {
-    const t = JSON.parse(raw);
-    if (
-      t.version !== 1 ||
-      !t.title ||
-      ![t.members, t.expenses, t.payments].every(Array.isArray)
-    )
-      throw Error();
-    const members = new Set(t.members.map((m) => m.id));
-    if (
-      t.members.some((m) => typeof m.name !== "string" || !m.name.trim()) ||
-      members.size !== t.members.length
-    )
-      throw Error();
-    const valid = (n) => Number.isSafeInteger(n) && n >= 0;
-    t.expenses.forEach((e) => {
-      if (
-        !members.has(e.payer) ||
-        !Ledger.categories.includes(e.category) ||
-        !["Equal", "Custom"].includes(e.type) ||
-        !e.id ||
-        typeof e.description !== "string" ||
-        ![e.base, e.rate, e.surcharge, e.total].every(valid) ||
-        e.base + e.surcharge !== e.total ||
-        !Array.isArray(e.shares) ||
-        e.shares.some(
-          (s) =>
-            !members.has(s.member) ||
-            ![s.amount, s.base, s.extra].every(valid) ||
-            s.base + s.extra !== s.amount,
-        ) ||
-        e.shares.reduce((n, s) => n + BigInt(s.amount), 0n) !== BigInt(e.total)
-      )
-        throw Error();
-    });
-    if (
-      t.payments.some(
-        (p) =>
-          !members.has(p.from) ||
-          !members.has(p.to) ||
-          p.from === p.to ||
-          !valid(p.amount) ||
-          !p.amount ||
-          !Number.isFinite(Date.parse(p.date)),
-      )
-    )
-      throw Error();
-    return t;
-  }
+  const loadTrip = (raw) => TripStore.parse(raw);
+  function selectBook(next) { book = next; trip = TripStore.active(book); }
+  try { previous = localStorage.getItem(storageKey); } catch { canStore = false; }
   try {
-    previous = localStorage.getItem(storageKey);
-  } catch {
-    canStore = false;
-  }
-  try {
-    trip = previous ? loadTrip(previous) : Ledger.sample();
+    selectBook(previous ? loadTrip(previous) : TripStore.create(Ledger.sample()));
   } catch {
     corrupt = true;
-    trip = Ledger.sample();
-    storageWarning(
-      "The saved trip could not be read. A sample is shown. Choose Restore sample in Trip settings to replace the saved copy.",
-    );
+    selectBook(TripStore.create(Ledger.sample()));
+    storageWarning("The saved trip could not be read. Restore the sample in Trip settings to replace unreadable data.");
   }
   if (!previous && canStore) {
     try {
-      const raw = JSON.stringify(trip);
+      const raw = JSON.stringify(book);
       localStorage.setItem(storageKey, raw);
       previous = raw;
-    } catch {
-      canStore = false;
-    }
+    } catch { canStore = false; }
   }
-  if (!canStore)
-    storageWarning(
-      "Browser storage is unavailable. Changes will last for this tab only.",
-    );
-  function commit(change, allowReplace = false) {
-    if (corrupt && !allowReplace)
-      throw Error("Restore the sample in Trip settings before making changes.");
-    const next = JSON.parse(JSON.stringify(trip));
-    const updated = change(next) || next;
-    const raw = JSON.stringify(updated);
+  if (!canStore) storageWarning("Browser storage is unavailable. Changes will last for this tab only.");
+  function commitBook(change, allowReplace = false) {
+    if (corrupt && !allowReplace) throw Error("Restore the sample before making changes.");
+    const next = JSON.parse(JSON.stringify(book));
+    change(next);
+    const raw = JSON.stringify(next);
+    const checked = loadTrip(raw);
     if (canStore) {
       if (localStorage.getItem(storageKey) !== previous) {
         sync();
-        throw Error(
-          "The trip changed in another tab. Review it and try again.",
-        );
+        throw Error("The trip changed in another tab. Review it and try again.");
       }
-      try {
-        localStorage.setItem(storageKey, raw);
-      } catch {
-        throw Error(
-          "The browser could not save this change. Free browser storage and try again.",
-        );
+      try { localStorage.setItem(storageKey, raw); } catch {
+        throw Error("The browser could not save this change. Free browser storage and try again.");
       }
     }
-    trip = updated;
+    selectBook(checked);
     previous = raw;
-    if (corrupt) {
-      corrupt = false;
-      storageWarning("");
-    }
+    if (corrupt) { corrupt = false; storageWarning(""); }
+    render();
+  }
+  function commit(change) { commitBook((next) => change(TripStore.active(next))); }
+  function createTrip(newTrip, allowReplace = false) {
+    const entry = TripStore.fresh(newTrip);
+    commitBook((next) => {
+      if (corrupt && allowReplace) next.trips = [];
+      next.trips.push(entry);
+      next.activeTripId = entry.id;
+    }, allowReplace);
+    filter = "All";
+    location.hash = "overview";
     render();
   }
   function sync() {
     const raw = localStorage.getItem(storageKey);
     if (raw === previous) return;
-    if (!raw) {
-      previous = null;
-      trip = Ledger.sample();
+    const before = trip.id;
+    try {
+      selectBook(raw ? loadTrip(raw) : TripStore.create(Ledger.sample()));
       corrupt = false;
-    } else {
-      try {
-        trip = loadTrip(raw);
-        corrupt = false;
-      } catch {
-        previous = raw;
-        corrupt = true;
-        storageWarning(
-          "The saved trip could not be read. Restore the sample in Trip settings.",
-        );
-        return;
-      }
+    } catch {
       previous = raw;
+      corrupt = true;
+      storageWarning("The saved trip could not be read. Restore the sample in Trip settings.");
+      return;
     }
+    previous = raw;
+    if (before !== trip.id) filter = "All";
     if (dialog.open) dialog.close();
     storageWarning("");
     render();
@@ -247,6 +186,39 @@
     "</span><strong>" +
     money(value) +
     "</strong></div>";
+  const pct = new Intl.NumberFormat("en-IN", {maximumFractionDigits:2});
+  const decimalText = (paise) => {const n=BigInt(paise);return String(n/100n)+"."+String(n%100n).padStart(2,"0");};
+  let lastBudgetTrip, lastBudgetWidth;
+  function budgetPanel(s) {
+    const b = Insights.budget(trip, s.net);
+    const oldWidth = lastBudgetTrip === trip.id ? lastBudgetWidth : b.visualPercentage;
+    lastBudgetTrip = trip.id; lastBudgetWidth = b.visualPercentage;
+    const rounded = Math.round(b.percentage*100)/100;
+    const percentage = rounded === 100 && b.status === "exceeded" ? ">100" :
+      [75,90,100].includes(rounded) && rounded > b.percentage ? "<"+rounded : pct.format(b.percentage);
+    const message = {
+      normal: "Spending is within budget.",
+      approaching: "You have used " + percentage + "% of your trip budget.",
+      critical: "Warning! You have used " + percentage + "% of your trip budget.",
+      full: "You have reached your trip budget limit.",
+      exceeded: "You have exceeded your trip budget by " + money(-b.remaining) + ".",
+    }[b.status];
+    return '<section class="panel budget-panel">' +
+      heading("Trip budget","wallet",btn("budget-edit",b.configured ? "Edit budget" : "Set budget","outline")) +
+      (b.configured ? '<div class="budget-body"><dl class="budget-values">' +
+        [["Total budget",money(b.limit)],["Total spent",money(b.spent)],["Remaining",money(b.remaining)],["Used",percentage+"%"]].map(([k,v]) =>
+          "<div><dt>"+k+"</dt><dd>"+v+"</dd></div>").join("") +
+        '</dl><div class="budget-track '+b.status+'" role="progressbar" aria-label="Trip budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+b.visualPercentage+
+        '" aria-valuetext="'+percentage+' percent used"><span data-width="'+b.visualPercentage+'" style="width:'+oldWidth+
+        '%"></span></div><p class="budget-message">'+message+'</p></div>'
+        : '<p class="budget-empty">Set a spending limit for this trip. Net spending so far: <strong>'+money(b.spent)+'</strong>.</p>') + "</section>";
+  }
+  function budgetForm() {
+    modal("Trip budget", '<form id="budget-form" class="fields" novalidate><label>Total budget (₹)<input name="amount" inputmode="decimal" value="' +
+      (trip.budget ? decimalText(trip.budget) : "") + '" placeholder="20000" required></label>' +
+      '<p class="help">Refunds reduce spending. Group repayments don’t affect the budget.</p>' +
+      actions("Save budget") + (trip.budget ? btn("budget-remove","Remove budget","outline") : "") + '</form>');
+  }
   function hero() {
     return (
       '<section class="hero"><div class="hero-body"><div class="eyebrow">' +
@@ -254,26 +226,26 @@
       " Group travel ledger</div><h1>" +
       esc(trip.title) +
       '</h1><button class="crew-btn" data-action="members"><span class="avatars">' +
-      trip.members.slice(0, 4).map(avatar).join("") +
+      trip.members.filter((m) => !m.archived).slice(0, 4).map(avatar).join("") +
       '</span><span class="crew-link">' +
-      plural(trip.members.length, "member") +
+      plural(trip.members.filter((m) => !m.archived).length, "active member") +
       "</span>" +
       icon("down") +
       "</button></div></section>"
     );
   }
   function stats(s) {
-    const same = s.rows.every((r) => r.share === s.rows[0].share);
+    const same = s.rows.every((r) => r.share === s.rows[0].share) && !s.refunded;
     const avg = s.rows.length
       ? Number(
-          (BigInt(s.total) * 2n + BigInt(s.rows.length)) /
+          (BigInt(s.net) * 2n + BigInt(s.rows.length)) /
             (2n * BigInt(s.rows.length)),
         )
       : 0;
     const cards = [
       [
         "Total spent",
-        money(s.total),
+        money(s.net),
         plural(trip.expenses.length, "expense") + " logged",
         "wallet",
         "primary",
@@ -386,7 +358,7 @@
           i +
           '">' +
           icon("check") +
-          "Mark as settled</button></div></div>",
+          "Record payment</button></div></div>",
       )
       .slice(0, full ? undefined : 3);
     let body = pending.length
@@ -447,37 +419,6 @@
       "</section>"
     );
   }
-  function history() {
-    const rows = [...trip.payments]
-      .reverse()
-      .map(
-        (p) =>
-          '<div class="history-row"><div>' +
-          pair(p.from, p.to) +
-          "<small>Paid · " +
-          esc(
-            new Date(p.date).toLocaleDateString("en-IN", {
-              day: "numeric",
-              month: "short",
-              year: "numeric",
-            }),
-          ) +
-          "</small></div><strong>" +
-          money(p.amount) +
-          '</strong><button class="link-btn" data-action="undo" data-id="' +
-          esc(p.id) +
-          '">Undo</button></div>',
-      )
-      .join("");
-    return (
-      '<section class="panel">' +
-      heading("Payment history", "clock") +
-      (rows
-        ? '<div class="history">' + rows + "</div>"
-        : '<div class="empty"><p>Confirmed repayments will appear here.</p></div>') +
-      "</section>"
-    );
-  }
   function render() {
     const view = ["expenses", "settlements"].includes(location.hash.slice(1))
       ? location.hash.slice(1)
@@ -498,7 +439,7 @@
     if (view === "overview")
       dashboard.innerHTML =
         hero() +
-        stats(s) +
+        stats(s) + budgetPanel(s) +
         '<div class="board"><div class="row layout"><div class="col-12 col-lg-7">' +
         expenseTable(trip.expenses.slice(-4)) +
         '</div><div class="col-12 col-lg-5">' +
@@ -534,9 +475,12 @@
         '<div class="row layout"><div class="col-12 col-lg-6">' +
         transfers(true) +
         '</div><div class="col-12 col-lg-6">' +
-        history() +
+        tx.history() +
         "</div></div>" +
         balances(s);
+    if (s.unverifiedExpenses) dashboard.insertAdjacentHTML("afterbegin", '<p class="notice" role="status">Some older receipts lack reliable original shares. Their spending is counted, but balances are incomplete and new repayments are disabled.</p>');
+    const bar = dashboard.querySelector(".budget-track span");
+    if (bar) requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = bar.dataset.width + "%"; }));
     $("#save-status").textContent = corrupt
       ? "Saved trip needs attention"
       : canStore
@@ -589,25 +533,58 @@
             (m, i) =>
               '<span class="person member-pill">' +
               avatar(m, i) +
-              esc(m.name) +
-              "</span>",
+              esc(m.name) + (m.archived ? " (archived)" : "") +
+              '<button type="button" class="link-btn" data-action="member-archive" data-id="' + esc(m.id) + '">' + (m.archived ? "Restore" : "Archive") + "</button></span>",
           )
           .join("") +
-        '</div><form id="member-form" class="fields" novalidate><label>Member name<input name="name" placeholder="e.g. Ananya" maxlength="40" required></label><p class="help">New members join future expenses. Earlier shares stay with the original group.</p><div class="form-actions">' +
+        '</div><form id="member-form" class="fields" novalidate><label>Member name<input name="name" placeholder="e.g. Ananya" maxlength="40" required></label><p class="help">Archived members are excluded from new expenses. Earlier shares and payment history stay with the original group.</p><div class="form-actions">' +
         btn("close", "Done", "outline") +
         '<button type="submit" class="btn pine">Add member</button></div></form>',
     );
   }
-  function expense() {
-    if (!trip.members.length) {
+  let editExpenseId = null, expenseDraft = null, openedReceipt = null;
+  const editTarget = () => trip.expenses.find((e) => e.id === editExpenseId);
+  const expenseMembers = () => editTarget()
+    ? editTarget().shares.map((s) => trip.members.find((m) => m.id === s.member))
+    : trip.members.filter((m) => !m.archived);
+  function saveExpense(input, confirmed = false) {
+    const existing = editTarget();
+    const draft = Ledger.buildExpense({...trip,members:expenseMembers()}, input, Boolean(existing));
+    const signal = Insights.detect(trip, draft, {excludeId:editExpenseId});
+    if (!confirmed && (signal.duplicate || signal.high)) {
+      expenseDraft = input;
+      const line = (label,e) => '<div><dt>'+label+'</dt><dd><strong>'+esc(e.description)+
+        '</strong><small>'+esc(e.category)+' · '+esc(name(e.payer))+' · '+money(e.total)+
+        (e.createdAt ? ' · '+esc(new Date(e.createdAt).toLocaleString("en-IN",{dateStyle:"medium",timeStyle:"short"})) : "")+'</small></dd></div>';
+      modal("Expense Detective",
+        (signal.duplicate ? "<p>This expense looks similar to an existing expense. Are you sure you want to continue?</p>" : "")+
+        (signal.high ? "<p>This expense is significantly higher than your usual spending in this category.</p>" : "")+
+        '<dl class="detail-list expense-comparison">'+(signal.duplicate ? line("Existing expense",signal.duplicate) : "")+
+        line("New entry",draft)+(signal.high ? '<div><dt>Category average</dt><dd>'+money(Math.round(signal.average))+'</dd></div>' : "") +
+        '</dl><div class="form-actions">'+btn("close","Cancel","outline")+btn("expense-revise","Edit Expense","outline")+btn("expense-continue","Add Anyway")+'</div>');
+      return;
+    }
+    commit((t) => {Ledger.saveExpense(t,input,editExpenseId);});
+    expenseDraft = null; editExpenseId = null; filter = "All";
+    render(); dialog.close();
+    notify(existing ? "Expense updated." : "Expense added to the ledger.");
+  }
+  function expense(id = null,draft = null) {
+    editExpenseId = id;
+    if (!draft) expenseDraft = null;
+    const existing = editTarget();
+    if (id && (!existing || existing.unverifiedShares || Ledger.activeRefunds(trip).some((f) => f.expenseId === id)))
+      throw Error("This receipt cannot be edited while it has active refunds or missing original shares.");
+    const participants = expenseMembers();
+    if (!participants.length) {
       members();
       showError("Add a member before entering an expense.");
       return;
     }
     modal(
-      "Add expense",
+      existing ? "Edit expense" : "Add expense",
       '<form id="expense-form" class="fields" novalidate><label>Description<input name="description" maxlength="80" placeholder="e.g. Tea garden lunch" required></label><div class="two"><label>Base amount (₹)<input name="amount" inputmode="decimal" placeholder="0.00"></label><label>Tax / tip (%)<input name="rate" inputmode="decimal" placeholder="0" value="0"></label></div><div class="two"><label>Paid by<select name="payer">' +
-        trip.members
+        participants
           .map(
             (m) =>
               '<option value="' + esc(m.id) + '">' + esc(m.name) + "</option>",
@@ -616,7 +593,7 @@
         '</select></label><label>Category<select name="category">' +
         Ledger.categories.map((c) => "<option>" + c + "</option>").join("") +
         '</select></label></div><fieldset class="fieldset"><legend class="field-label">Split type</legend><div class="choice">' +
-        ["Equal", "Custom"]
+        ["Equal", "Custom", "Percentage"]
           .map(
             (t, i) =>
               '<label><input type="radio" name="type" value="' +
@@ -628,13 +605,13 @@
               " split</span></label>",
           )
           .join("") +
-        '</div></fieldset><div id="custom-fields" hidden><p class="help">Enter each member’s share before tax or tip. Enter 0 for anyone sitting out.</p><div class="custom-grid">' +
-        trip.members
+        '</div></fieldset><div id="custom-fields" hidden><p id="split-help" class="help">Enter each member’s share before tax or tip.</p><div class="custom-grid">' +
+        participants
           .map(
             (m) =>
               "<label>" +
               esc(m.name) +
-              ' (₹)<input data-member="' +
+              ' <input data-member="' +
               esc(m.id) +
               '" inputmode="decimal" value="0"></label>',
           )
@@ -643,6 +620,17 @@
         actions("Save expense") +
         "</form>",
     );
+    const f = $("#expense-form");
+    const values = draft || (existing && {
+      description:existing.description,amount:decimalText(existing.base),rate:decimalText(existing.rate),
+      payer:existing.payer,category:existing.category,type:existing.type,
+      custom:Object.fromEntries(existing.shares.map((s) => [s.member,decimalText(existing.type === "Percentage" ? s.weight ?? 0 : s.base)])),
+    });
+    if (values) {
+      for (const field of ["description","amount","rate","payer","category","type"]) f.elements[field].value = values[field];
+      f.querySelectorAll("[data-member]").forEach((el)=>{el.value=values.custom?.[el.dataset.member] ?? "0";});
+      updatePreview();
+    }
   }
   function inputExpense() {
     const form = $("#expense-form");
@@ -657,18 +645,19 @@
   }
   function updatePreview() {
     const input = inputExpense();
-    $("#custom-fields").hidden = input.type !== "Custom";
+    $("#custom-fields").hidden = input.type === "Equal";
+    $("#split-help").textContent = input.type === "Percentage" ? "Enter each member’s percentage. Shares must total 100%." : "Enter each member’s rupee share before tax or tip. Enter 0 for anyone sitting out.";
     try {
-      const e = Ledger.buildExpense(trip, {
+      const e = Ledger.buildExpense({...trip,members:expenseMembers()}, {
         ...input,
         type: "Equal",
         description: "Preview",
-      });
+      }, Boolean(editTarget()));
       $("#preview-total").textContent = money(e.total);
     } catch {
       $("#preview-total").textContent = input.amount ? "—" : "₹0";
     }
-    if (input.type === "Custom") {
+    if (input.type !== "Equal") {
       try {
         const defined = Object.values(input.custom).reduce(
           (n, x) => n + Ledger.decimal(x || "0"),
@@ -676,15 +665,17 @@
         );
         const base = Ledger.decimal(input.amount || "0");
         $("#custom-total").textContent =
-          "Assigned " + money(defined) + " of " + money(base);
+          input.type === "Percentage" ? "Assigned " + pct.format(defined/100) + "% of 100%" : "Assigned " + money(defined) + " of " + money(base);
       } catch {
         $("#custom-total").textContent =
           "Use positive amounts or zero, with up to two decimal places.";
       }
     }
   }
-  let activeTransfer, activePayment;
   function receipt(e) {
+    if (!e) throw Error('This expense is no longer available.');
+    openedReceipt = e.id;
+    const locked = Ledger.activeRefunds(trip).some((f) => f.expenseId === e.id);
     const rows = [
       ["Paid by", esc(name(e.payer))],
       ["Category", esc(e.category)],
@@ -705,9 +696,12 @@
         "</strong></div>" +
         details(rows) +
         '<h3 class="field-label receipt-shares">Individual shares</h3>' +
-        details(e.shares.map((s) => [esc(name(s.member)), money(s.amount)])) +
+        (e.unverifiedShares ? '<p class="help">Original shares are unknown. This receipt cannot be edited or refunded.</p>' : details(e.shares.map((s) => [esc(name(s.member)), money(s.amount)]))) +
         '<div class="form-actions">' +
         btn("close", "Done", "outline") +
+        (!locked && !e.unverifiedShares ? btn("expense-edit","Edit expense","outline") : "") +
+        (locked ? '<p class="help">Reverse active refunds before editing or deleting.</p>' : "") +
+        (!locked ? btn("expense-delete","Delete expense","outline") : "") + tx.receiptActions(e) +
         "</div>",
     );
   }
@@ -715,16 +709,22 @@
     modal(
       "Trip settings",
       '<div class="tools-list">' +
+        '<form id="trip-switch-form" class="fields"><label>Saved trips<select name="tripId">' +
+        book.trips.map((t) => '<option value="' + esc(t.id) + '"' + (t.id === trip.id ? " selected" : "") + ">" + esc(t.title) + "</option>").join("") +
+        '</select></label><button class="btn outline" type="submit">Open trip</button></form>' +
+        btn("budget-edit", "Trip budget", "outline", "wallet") +
         btn("members", "Manage members", "outline", "group") +
         btn("new-form", "Start an empty trip", "outline", "flag") +
         btn("restore-form", "Restore challenge sample", "outline", "reset") +
         "</div>",
     );
   }
+  const tx = TrailTransactions({getTrip:()=>trip,commit,modal,close:()=>dialog.close(),notify,showError,btn,actions,heading,icon,money,esc,name,pair});
   document.addEventListener("click", (event) => {
     const b = event.target.closest("[data-action]");
     if (!b) return;
     try {
+      if (tx.handleClick(b)) return;
       switch (b.dataset.action) {
         case "close":
           dialog.close();
@@ -745,53 +745,38 @@
         case "receipt":
           receipt(trip.expenses.find((e) => e.id === b.dataset.id));
           break;
+        case "member-archive": {
+          const member = trip.members.find((m)=>m.id===b.dataset.id);
+          if (!member) throw Error("This member is no longer available.");
+          const archive = !member.archived;
+          commit((t)=>{t.members.find((m)=>m.id===member.id).archived=archive;});
+          members();
+          notify(archive ? "Member archived. Their transaction history was kept." : "Member restored.");
+          break;
+        }
+        case "expense-edit": expense(openedReceipt); break;
+        case "expense-delete":
+          modal("Delete this expense?", "<p>Only the expense is removed. Actual payments and reversed refunds stay in history.</p>" + actions("Delete expense","expense-delete-confirm"));
+          break;
+        case "expense-delete-confirm":
+          commit((t)=>{Ledger.deleteExpense(t,openedReceipt);}); dialog.close(); notify("Expense deleted."); break;
+        case "expense-revise": expense(editExpenseId,expenseDraft); break;
+        case "expense-continue":
+          if (expenseDraft) saveExpense(expenseDraft,true);
+          break;
+        case "budget-edit": budgetForm(); break;
+        case "budget-remove":
+          modal("Remove the trip budget?", "<p>Expenses, refunds and payments stay unchanged.</p>" + actions("Remove budget","budget-remove-confirm"));
+          break;
+        case "budget-remove-confirm":
+          commit((t)=>{t.budget=null;}); dialog.close(); notify("Trip budget removed."); break;
         case "settle":
-          activeTransfer = { ...pending[Number(b.dataset.index)] };
-          modal(
-            "Mark as settled",
-            '<div class="settle-receipt"><strong>' +
-              money(activeTransfer.amount) +
-              "</strong>" +
-              pair(activeTransfer.from, activeTransfer.to) +
-              '</div><p class="help dialog-more">Confirm once ' +
-              esc(name(activeTransfer.to)) +
-              " has received this payment. It will be added to payment history.</p>" +
-              actions("Confirm payment", "confirm-payment"),
-          );
-          break;
-        case "confirm-payment":
-          commit((t) => {
-            Ledger.recordPayment(t, activeTransfer);
-          });
-          dialog.close();
-          notify("Payment recorded. Member balances updated.");
-          break;
-        case "undo":
-          activePayment = b.dataset.id;
-          {
-            const p = trip.payments.find((x) => x.id === activePayment);
-            modal(
-              "Undo this payment?",
-              '<div class="settle-receipt"><strong>' +
-                money(p.amount) +
-                "</strong>" +
-                pair(p.from, p.to) +
-                '</div><p class="help dialog-more">This removes the payment record and recalculates outstanding balances.</p>' +
-                actions("Undo payment", "undo-confirm"),
-            );
-          }
-          break;
-        case "undo-confirm":
-          commit((t) => {
-            t.payments = t.payments.filter((p) => p.id !== activePayment);
-          });
-          dialog.close();
-          notify("Payment undone. Balances recalculated.");
+          tx.openPayment(pending[Number(b.dataset.index)]);
           break;
         case "new-form":
           modal(
             "Start an empty trip",
-            '<form id="trip-form" class="fields" novalidate><p class="help">Starting a trip replaces the current members, expenses and payment history on this device.</p><label>Trip name<input name="title" maxlength="60" placeholder="e.g. Coorg weekend" required></label>' +
+            '<form id="trip-form" class="fields" novalidate><p class="help">Your current trip stays saved. Switch between trips in Trip settings.</p><label>Trip name<input name="title" maxlength="60" placeholder="e.g. Coorg weekend" required></label>' +
               actions("Create trip") +
               "</form>",
           );
@@ -799,14 +784,12 @@
         case "restore-form":
           modal(
             "Restore the sample trip?",
-            "<p>This replaces the current trip and its payment history with the four original challenge expenses.</p>" +
+            (corrupt ? "<p>This replaces unreadable local data with the challenge sample.</p>" : "<p>This opens a new sample with four original expenses. Your current trip stays saved.</p>") +
               actions("Restore sample", "restore"),
           );
           break;
         case "restore":
-          commit(() => Ledger.sample(), true);
-          filter = "All";
-          location.hash = "overview";
+          createTrip(Ledger.sample(), true);
           dialog.close();
           notify("Challenge sample restored.");
           break;
@@ -819,6 +802,18 @@
     event.preventDefault();
     const f = event.target;
     try {
+      if (tx.handleSubmit(f)) return;
+      if (f.id === "trip-switch-form") {
+        commitBook((next) => { next.activeTripId = f.elements.tripId.value; });
+        filter = "All";
+        location.hash = "overview";
+        render();
+        dialog.close();
+      }
+      if (f.id === "budget-form") {
+        const amount = Insights.validateBudget(Ledger.decimal(f.elements.amount.value,"Budget"));
+        commit((t)=>{t.budget=amount;}); dialog.close(); notify("Trip budget saved.");
+      }
       if (f.id === "member-form") {
         const n = f.elements.name.value;
         commit((t) => {
@@ -827,21 +822,10 @@
         members();
         notify(Ledger.clean(n) + " added to the trip.");
       }
-      if (f.id === "expense-form") {
-        const input = inputExpense();
-        commit((t) => {
-          Ledger.addExpense(t, input);
-        });
-        filter = "All";
-        render();
-        dialog.close();
-        notify("Expense added to the ledger.");
-      }
+      if (f.id === "expense-form") saveExpense(inputExpense());
       if (f.id === "trip-form") {
         const title = f.elements.title.value;
-        commit(() => Ledger.newTrip(title), true);
-        filter = "All";
-        location.hash = "overview";
+        createTrip(Ledger.newTrip(title));
         dialog.close();
         members();
         notify("Trip created. Add the people travelling with you.");
@@ -852,9 +836,11 @@
   });
   dialog.addEventListener("input", () => {
     if ($("#expense-form")) updatePreview();
+    tx.handleInput();
   });
   dialog.addEventListener("change", () => {
     if ($("#expense-form")) updatePreview();
+    tx.handleInput();
   });
   render();
 })();
