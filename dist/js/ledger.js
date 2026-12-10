@@ -38,7 +38,7 @@ const Ledger = (() => {
       title && title.length <= 60,
       "Enter a trip name of 1–60 characters.",
     );
-    return { version: 1, title, members: [], expenses: [], payments: [] };
+    return { version: 1, title, members: [], expenses: [], payments: [], refunds: [], reversals: [] };
   }
   function addMember(trip, name) {
     name = clean(name);
@@ -66,18 +66,19 @@ const Ledger = (() => {
     order.slice(0, total - sum(amounts)).forEach(({ i }) => amounts[i]++);
     return amounts;
   }
-  function buildExpense(trip, input) {
+  function buildExpense(trip, input, historical = false) {
+    const participants = historical ? trip.members : trip.members.filter((m) => !m.archived);
     const description = clean(input.description);
     requireThat(
       description && description.length <= 80,
       "Enter a description of 1–80 characters.",
     );
     requireThat(
-      trip.members.length > 0,
+      participants.length > 0,
       "Add a member before entering an expense.",
     );
     requireThat(
-      trip.members.some((m) => m.id === input.payer),
+      participants.some((m) => m.id === input.payer),
       "Choose a payer from this trip.",
     );
     requireThat(
@@ -85,8 +86,8 @@ const Ledger = (() => {
       "Choose a valid category.",
     );
     requireThat(
-      ["Equal", "Custom"].includes(input.type),
-      "Choose Equal or Custom split.",
+      ["Equal", "Custom", "Percentage"].includes(input.type),
+      "Choose Equal, Custom, or Percentage split.",
     );
     const base = decimal(input.amount);
     requireThat(base > 0, "The expense amount must be greater than zero.");
@@ -97,8 +98,8 @@ const Ledger = (() => {
     const total = safeNumber(BigInt(base) + BigInt(surcharge));
     const weights =
       input.type === "Equal"
-        ? trip.members.map(() => 1)
-        : trip.members.map((m) =>
+        ? participants.map(() => 1)
+        : participants.map((m) =>
             decimal(input.custom?.[m.id], m.name + "’s share"),
           );
     if (input.type === "Custom")
@@ -106,16 +107,21 @@ const Ledger = (() => {
         weights.reduce((n, w) => n + BigInt(w), 0n) === BigInt(base),
         "Custom shares must add up to the base amount, before tax or tip.",
       );
-    const bases = input.type === "Equal" ? distribute(base, weights) : weights;
+    if (input.type === "Percentage")
+      requireThat(weights.reduce((n,w) => n + BigInt(w),0n) === 10000n,
+        "Percentage shares must add up to 100%.");
+    const bases = input.type === "Custom" ? weights : distribute(base, weights);
     const extras = distribute(surcharge, bases);
-    const shares = trip.members.map((m, i) => ({
+    const shares = participants.map((m, i) => ({
       member: m.id,
       base: bases[i],
       extra: extras[i],
       amount: bases[i] + extras[i],
+      ...(input.type === "Percentage" ? { weight: weights[i] } : {}),
     }));
     return {
       id: id(),
+      createdAt: new Date().toISOString(),
       description,
       payer: input.payer,
       category: input.category,
@@ -127,48 +133,185 @@ const Ledger = (() => {
       shares,
     };
   }
-  const signature = (e) =>
-    JSON.stringify([
-      key(e.description),
-      e.payer,
-      e.category,
-      e.type,
-      e.base,
-      e.rate,
-      e.shares.map((s) => [s.member, s.base]),
-    ]);
-  function addExpense(trip, input) {
-    const e = buildExpense(trip, input);
-    requireThat(
-      !trip.expenses.some((old) => signature(old) === signature(e)),
-      "An identical expense is already in the ledger. Use a distinct description for a separate receipt.",
-    );
-    safeNumber(
-      trip.expenses.reduce((n, x) => n + BigInt(x.total), BigInt(e.total)),
-    );
-    trip.expenses.push(e);
+  const validPositive = (value) => Number.isSafeInteger(value) && value > 0;
+  const activeRefunds = (trip) => activeRecords(trip, "refund");
+  const collection = (kind) => {
+    requireThat(kind === "refund" || kind === "payment", "Unknown transaction type.");
+    return kind === "refund" ? "refunds" : "payments";
+  };
+  function activeRecords(trip, kind) {
+    const records = trip[collection(kind)] || [];
+    const reversed = new Set((trip.reversals || [])
+      .filter((r) => r.kind === kind).map((r) => r.transactionId));
+    return records.filter((r) => !reversed.has(r.id));
+  }
+  function isReversed(trip, kind, transactionId) {
+    collection(kind);
+    return (trip.reversals || []).some((r) => r.kind === kind && r.transactionId === transactionId);
+  }
+  function transactionDate(value) {
+    if (value === undefined) return new Date().toISOString();
+    requireThat(typeof value === "string" && value.trim() && Number.isFinite(Date.parse(value)),
+      "Enter a valid date and time.");
+    return new Date(value).toISOString();
+  }
+  function transactionText(value, limit, label) {
+    const text = clean(value);
+    requireThat(text.length <= limit, label + " is too long.");
+    return text;
+  }
+  function reverseTransaction(trip, kind, transactionId) {
+    requireThat((trip[collection(kind)] || []).some((r) => r.id === transactionId),
+      "This transaction is no longer available.");
+    requireThat(!isReversed(trip, kind, transactionId), "This transaction is already reversed.");
+    const reversal = { id: id(), kind, transactionId, date: new Date().toISOString() };
+    (trip.reversals ||= []).push(reversal);
+    return reversal;
+  }
+  function hasExpenseShares(trip, e) {
+    const members = new Set(trip.members.map((m) => m.id));
+    return !e.unverifiedShares && Array.isArray(e.shares) && e.shares.length > 0 &&
+      new Set(e.shares.map((s) => s.member)).size === e.shares.length &&
+      e.shares.every((s) => members.has(s.member) &&
+        Number.isSafeInteger(s.amount) && s.amount >= 0) &&
+      e.shares.reduce((n, s) => n + BigInt(s.amount), 0n) === BigInt(e.total);
+  }
+  function editableExpense(trip, expenseId) {
+    const current = trip.expenses.find((e) => e.id === expenseId);
+    requireThat(current, "This expense is no longer available.");
+    requireThat(!activeRefunds(trip).some((r) => r.expenseId === expenseId),
+      "Reverse this expense's active refunds before editing or deleting it.");
+    return current;
+  }
+  function saveExpense(trip, input, editId) {
+    const current = editId ? editableExpense(trip, editId) : null;
+    if (current) requireThat(hasExpenseShares(trip, current),
+      "The original split is unavailable. This receipt cannot be edited reliably.");
+    const source = current
+      ? { ...trip, members: current.shares.map((s) => trip.members.find((m) => m.id === s.member)) }
+      : trip;
+    const e = buildExpense(source, input, Boolean(current));
+    if (current) {
+      e.id = current.id;
+      // A legacy receipt has an unknown creation date, not the date it was edited.
+      e.createdAt = current.createdAt;
+    }
+    safeNumber(trip.expenses.filter((old) => old.id !== editId)
+      .reduce((n, x) => n + BigInt(x.total), BigInt(e.total)));
+    if (current) trip.expenses[trip.expenses.indexOf(current)] = e;
+    else trip.expenses.push(e);
     return e;
   }
+  const addExpense = (trip, input) => saveExpense(trip, input);
+  function deleteExpense(trip, expenseId) {
+    const expense = editableExpense(trip, expenseId);
+    trip.expenses.splice(trip.expenses.indexOf(expense), 1);
+    return expense;
+  }
+  // Weight each refund by the original split, while capping each participant's
+  // lifetime active refunds at their original share. For tiny sequential refunds,
+  // redistribute a rounding paise when the preferred participant is already full.
+  function boundedDistribution(total, weights, caps) {
+    const result = weights.map(() => 0);
+    let open = weights.map((w, i) => [w, i]).filter(([w, i]) => w > 0 && caps[i] > 0);
+    while (total > 0) {
+      const denominator = open.reduce((n, [w]) => n + BigInt(w), 0n);
+      requireThat(denominator > 0n, "No refundable shares remain.");
+      const remaining = BigInt(total);
+      const capped = open.filter(([w, i]) => remaining * BigInt(w) >= denominator * BigInt(caps[i]));
+      if (!capped.length) {
+        const amounts = distribute(total, open.map(([w]) => w));
+        open.forEach(([, i], j) => { result[i] = amounts[j]; });
+        break;
+      }
+      const assigned = new Set(capped.map(([, i]) => i));
+      capped.forEach(([, i]) => { result[i] = caps[i]; total -= caps[i]; });
+      open = open.filter(([, i]) => !assigned.has(i));
+    }
+    return result;
+  }
+  function refundQuote(trip, expenseId, amount) {
+    const expense = trip.expenses.find((e) => e.id === expenseId);
+    requireThat(expense, "This expense is no longer available.");
+    requireThat(hasExpenseShares(trip, expense),
+      "The original split is unavailable. A refund cannot be allocated reliably.");
+    const history = activeRefunds(trip).filter((r) => r.expenseId === expenseId);
+    const refunded = safeNumber(history.reduce((n, r) => n + BigInt(r.amount), 0n));
+    const maximum = expense.total - refunded;
+    requireThat(maximum >= 0, "This expense's refund history is invalid.");
+    if (amount === undefined) return { expense, refunded, maximum, shares: [] };
+    requireThat(validPositive(amount) && amount <= maximum,
+      "Enter a positive refund no greater than the remaining refundable amount.");
+    const previous = new Map();
+    for (const refund of history) {
+      for (const share of refund.shares) {
+        previous.set(share.member, (previous.get(share.member) || 0) + share.amount);
+      }
+    }
+    const weights = expense.shares.map((s) => s.amount);
+    const caps = expense.shares.map((s) => s.amount - (previous.get(s.member) || 0));
+    requireThat(caps.every((a) => a >= 0) && sum(caps) === maximum,
+      "This expense's refund distribution is invalid.");
+    const amounts = boundedDistribution(amount, weights, caps);
+    const shares = expense.shares.map((s, i) => ({ member: s.member, amount: amounts[i] }));
+    return { expense, refunded, maximum, shares };
+  }
+  function recordRefund(trip, input) {
+    requireThat(trip.members.some((m) => m.id === input.recipient),
+      "Choose the trip member who received the refund.");
+    requireThat(validPositive(input.amount), "Enter a positive refund amount.");
+    const { expense, shares } = refundQuote(trip, input.expenseId, input.amount);
+    const refund = {
+      id: id(), expenseId: expense.id, expenseDescription: expense.description,
+      recipient: input.recipient, amount: input.amount, shares,
+      date: transactionDate(input.date), notes: transactionText(input.notes, 250, "Refund notes"),
+    };
+    (trip.refunds ||= []).push(refund);
+    try { summary(trip); } catch (error) { trip.refunds.pop(); throw error; }
+    return refund;
+  }
   function summary(trip) {
-    const people = new Map(
-      trip.members.map((m) => [m.id, { ...m, paid: 0, share: 0, balance: 0 }]),
-    );
+    const people = new Map(trip.members.map((m) =>
+      [m.id, { ...m, paid: 0n, share: 0n, balance: 0n }]));
+    const signed = (value) => value < 0n ? -safeNumber(-value) : safeNumber(value);
+    let spent = 0n, refunded = 0n, unallocated = 0n, unverifiedExpenses = 0;
     trip.expenses.forEach((e) => {
-      people.get(e.payer).paid += e.total;
-      e.shares.forEach((s) => (people.get(s.member).share += s.amount));
+      const amount = BigInt(e.total);
+      spent += amount;
+      // Do not fabricate shares for an incomplete legacy receipt. Its gross
+      // cost still counts, but it is withheld from the balance calculation.
+      if (!hasExpenseShares(trip, e) || !people.has(e.payer)) {
+        unallocated += amount;
+        unverifiedExpenses++;
+        return;
+      }
+      people.get(e.payer).paid += amount;
+      e.shares.forEach((s) => { people.get(s.member).share += BigInt(s.amount); });
     });
-    people.forEach((p) => (p.balance = p.paid - p.share));
-    trip.payments.forEach((p) => {
-      people.get(p.from).balance += p.amount;
-      people.get(p.to).balance -= p.amount;
+    people.forEach((p) => { p.balance = p.paid - p.share; });
+    activeRefunds(trip).forEach((r) => {
+      const amount = BigInt(r.amount);
+      refunded += amount;
+      people.get(r.recipient).balance -= amount;
+      r.shares.forEach((s) => { people.get(s.member).balance += BigInt(s.amount); });
     });
-    const rows = [...people.values()];
+    activeRecords(trip, "payment").forEach((p) => {
+      people.get(p.from).balance += BigInt(p.amount);
+      people.get(p.to).balance -= BigInt(p.amount);
+    });
+    const rows = [...people.values()].map((p) => ({
+      ...p, paid: safeNumber(p.paid), share: safeNumber(p.share), balance: signed(p.balance),
+    }));
+    requireThat([...people.values()].reduce((n, p) => n + p.balance, 0n) === 0n,
+      "Trip balances are not balanced.");
     return {
-      rows,
-      total: sum(rows.map((r) => r.paid)),
-      outstanding: sum(rows.map((r) => Math.max(0, r.balance))),
+      rows, total: safeNumber(spent), refunded: safeNumber(refunded),
+      net: safeNumber(spent - refunded), unallocated: safeNumber(unallocated), unverifiedExpenses,
+      outstanding: safeNumber([...people.values()].reduce((n, p) =>
+        n + (p.balance > 0n ? p.balance : 0n), 0n)),
     };
   }
+
   // In an optimal direct-payment plan the transfer graph can be a forest.
   // A leaf pays or receives its full balance. Try every such pair and cache the best count.
   function settlements(rows) {
@@ -285,6 +428,14 @@ const Ledger = (() => {
     distribute,
     buildExpense,
     addExpense,
+    saveExpense,
+    deleteExpense,
+    hasExpenseShares,
+    activeRefunds,
+    isReversed,
+    refundQuote,
+    recordRefund,
+    reverseTransaction,
     summary,
     settlements,
     recordPayment,

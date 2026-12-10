@@ -62,7 +62,7 @@ test("Custom split apportions the tax to exact base shares, including zero", () 
   );
   assert.equal(L.summary(t).total, 811000);
 });
-test("Reject invalid members, amounts, rates, custom sums, payers and duplicates", () => {
+test("Reject invalid inputs without blocking warned duplicates at the ledger layer", () => {
   const t = sample();
   for (const n of [" rAhUL ", "   "]) assert.throws(() => L.addMember(t, n));
   for (const amount of [
@@ -98,10 +98,8 @@ test("Reject invalid members, amounts, rates, custom sums, payers and duplicates
   }
   assert.equal(t.expenses.length, 4);
   L.addExpense(t, expense(t));
-  assert.throws(() =>
-    L.addExpense(t, expense(t, { description: "  LUNCH  " })),
-  );
-  assert.equal(t.expenses.length, 5);
+  L.addExpense(t, expense(t, { description: "  LUNCH  " }));
+  assert.equal(t.expenses.length, 6);
 });
 test("Remainder paise and fractional tax sum exactly and keep a zero custom share at zero", () => {
   const t = L.newTrip("Rounding");
