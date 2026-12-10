@@ -72,6 +72,38 @@ test("Custom split, alternate recipient, and multiple paise refunds respect orig
   assert.deepEqual(rows(t), [6, -6, 0, 0]);
   assert.equal(L.summary(t).net, 0);
 });
+test("A partial payment persists, stays actual when suggestions change, and undo restores debt", () => {
+  let { t, ms, expenseInput } = fixture(["Rahul", "Arjun"], { amount: "2000" });
+  const initial = plan(t)[0];
+  assert.equal(initial.amount, 100000);
+  for (const amount of [0, -1, 1.5, NaN, Infinity, 100001])
+    assert.throws(() => L.recordPayment(t, { ...initial, amount }));
+  assert.throws(() => L.recordPayment(t, { ...initial, amount: 40000, date: "" }));
+  const payment = L.recordPayment(t, { ...initial, amount: 40000, due: 100000,
+    method: "UPI", notes: "Ref #1" });
+  assert.equal(payment.due, 100000);
+  assert.equal(plan(t)[0].amount, 60000);
+  assert.equal(L.summary(t).net, 200000);
+  assert.throws(() => L.recordPayment(t, { ...initial, amount: 40000, due: 100000 }), /changed/);
+  t = restore(t);
+  assert.equal(plan(t)[0].amount, 60000);
+  assert.equal(t.payments[0].method, "UPI");
+  assert.equal(t.payments[0].notes, "Ref #1");
+  const next = L.addExpense(t, { ...expenseInput, amount: "400" });
+  assert.equal(plan(t)[0].amount, 80000);
+  assert.equal(t.payments[0].amount, 40000);
+  L.deleteExpense(t, next.id);
+  L.reverseTransaction(t, "payment", payment.id);
+  assert.equal(plan(t)[0].amount, 100000);
+  assert.equal(t.payments.length, 1);
+  assert.equal(L.isReversed(t, "payment", payment.id), true);
+  assert.throws(() => L.reverseTransaction(t, "payment", payment.id), /already reversed/);
+  for (const amount of [30000, 20000, 50000]) {
+    L.recordPayment(t, { ...plan(t)[0], amount });
+    rows(t);
+  }
+  assert.deepEqual(plan(restore(t)), []);
+});
 test("Expense edits keep original participation; incomplete historical splits are not invented", () => {
   const { t, e, expenseInput } = fixture();
   L.addMember(t, "Later");

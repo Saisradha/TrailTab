@@ -382,22 +382,26 @@ const Ledger = (() => {
     );
   }
   function recordPayment(trip, transfer) {
-    const pending = settlements(summary(trip).rows);
-    requireThat(
-      pending.some(
-        (p) =>
-          p.from === transfer.from &&
-          p.to === transfer.to &&
-          p.amount === transfer.amount,
-      ),
-      "This repayment has changed or is already settled. Review the current plan.",
-    );
-    trip.payments.push({
-      ...transfer,
-      id: id(),
-      date: new Date().toISOString(),
-    });
+    const state = summary(trip);
+    requireThat(state.unverifiedExpenses === 0,
+      "Payments are unavailable while an original expense split is unverified.");
+    const pending = settlements(state.rows);
+    const current = pending.find((p) => p.from === transfer.from && p.to === transfer.to);
+    requireThat(current, "This repayment has changed or is already settled. Review the current plan.");
+    requireThat(validPositive(transfer.amount) && transfer.amount <= current.amount,
+      "Enter a positive payment no greater than the current amount due.");
+    if (transfer.due !== undefined) requireThat(transfer.due === current.amount,
+      "The suggested amount has changed. Review the current plan.");
+    const payment = {
+      id: id(), from: current.from, to: current.to, amount: transfer.amount, due: current.amount,
+      date: transactionDate(transfer.date),
+      method: transactionText(transfer.method, 60, "Payment method"),
+      notes: transactionText(transfer.notes, 250, "Payment notes"),
+    };
+    trip.payments.push(payment);
+    return payment;
   }
+
   function sample() {
     const trip = newTrip("Munnar field trip");
     ["Rahul", "Priya", "Arjun", "Sneha"].forEach((name) =>
