@@ -45,3 +45,41 @@ test("flags triple the category average only with enough matching history", () =
   assert.equal(Insights.detect(trip, { ...proposed, total: 60000 }, { multiplier: 4 }).high, false);
   assert.equal(Insights.detect(trip, proposed, { excludeId: "past-0" }).average, null);
 });
+
+test("handles no budget and rejects invalid amounts in paise", () => {
+  assert.deepEqual(Insights.budget({}, 400), {
+    configured: false, limit: null, spent: 400, remaining: null,
+    percentage: null, visualPercentage: 0, status: "unset",
+  });
+  for (const invalid of [0, -1, NaN, Infinity, "20", 10.1, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => Insights.validateBudget(invalid), /positive, finite/);
+  }
+  assert.equal(Insights.validateBudget(2000000), 2000000);
+  assert.throws(() => Insights.budget({ budget: 2000000 }, -1), /non-negative/);
+});
+
+test("computes exact alert thresholds and caps only the visual bar", () => {
+  const trip = { budget: 2000000 };
+  for (const [spent, status] of [
+    [1499999, "normal"], [1500000, "approaching"], [1799999, "approaching"],
+    [1800000, "critical"], [1999999, "critical"], [2000000, "full"],
+    [2200000, "exceeded"],
+  ]) {
+    const state = Insights.budget(trip, spent);
+    assert.equal(state.status, status);
+    assert.equal(state.remaining, trip.budget - spent);
+  }
+  assert.equal(Insights.budget(trip, 1500000).percentage, 75);
+  assert.equal(Insights.budget(trip, 1800000).percentage, 90);
+  const exceeded = Insights.budget(trip, 2200000);
+  assert.ok(Math.abs(exceeded.percentage - 110) < 1e-12);
+  assert.equal(exceeded.visualPercentage, 100);
+});
+
+test("budget changes follow the supplied net spent; different trips use separate limits", () => {
+  const first = { budget: 2000000 }, second = { budget: 1000000 };
+  assert.equal(Insights.budget(first, 1800000).status, "critical");
+  assert.equal(Insights.budget(first, 1400000).status, "normal");
+  assert.equal(Insights.budget(second, 1400000).status, "exceeded");
+  assert.equal(first.budget, 2000000);
+});

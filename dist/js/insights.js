@@ -55,7 +55,42 @@ const Insights = (() => {
     return { duplicate, high, average };
   }
 
-  return { defaults, detect };
+  function validateBudget(paise) {
+    if (!Number.isSafeInteger(paise) || paise <= 0) {
+      throw new Error("Enter a positive, finite trip budget.");
+    }
+    return paise;
+  }
+
+  function budget(trip, netSpentPaise) {
+    if (!Number.isSafeInteger(netSpentPaise) || netSpentPaise < 0) {
+      throw new Error("Budget spending must be non-negative integer paise.");
+    }
+    if (trip.budget == null) {
+      return {
+        configured: false, limit: null, spent: netSpentPaise, remaining: null,
+        percentage: null, visualPercentage: 0, status: "unset",
+      };
+    }
+
+    const limit = validateBudget(trip.budget);
+    const spent = netSpentPaise;
+    const scaled = BigInt(spent) * 100n;
+    const target = BigInt(limit);
+    const status = spent > limit ? "exceeded"
+      : spent === limit ? "full"
+      : scaled >= target * 90n ? "critical"
+      : scaled >= target * 75n ? "approaching"
+      : "normal";
+    const percentage = (spent / limit) * 100;
+
+    return {
+      configured: true, limit, spent, remaining: limit - spent,
+      percentage, visualPercentage: Math.min(100, percentage), status,
+    };
+  }
+
+  return { defaults, detect, validateBudget, budget };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = Insights;
