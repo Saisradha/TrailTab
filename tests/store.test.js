@@ -1,0 +1,30 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const Ledger = require("../dist/js/ledger.js");
+const Store = require("../dist/js/store.js");
+test("v1 migration keeps members, expense snapshots, completed payments and identifiers", () => {
+  const trip = Ledger.sample();
+  const p = Ledger.settlements(Ledger.summary(trip).rows)[0];
+  Ledger.recordPayment(trip,p);
+  const book = Store.parse(JSON.stringify(trip));
+  assert.deepEqual(Store.active(book).expenses,trip.expenses);
+  assert.deepEqual(Store.active(book).members,trip.members);
+  assert.deepEqual(Store.active(book).payments,trip.payments);
+  assert.deepEqual(Store.parse(JSON.stringify(book)),book);
+});
+test("separate budgets and unknown original shares survive serialization", () => {
+  const original = Ledger.sample();
+  delete original.expenses[0].shares;
+  original.budget = 2000000;
+  const book = Store.parse(JSON.stringify(original));
+  const other = Store.fresh(Ledger.newTrip("Second trip"));
+  other.budget = 150000;
+  book.trips.push(other);
+  book.activeTripId = other.id;
+  const persisted = Store.parse(JSON.stringify(book));
+  assert.equal(persisted.trips[0].budget,2000000);
+  assert.equal(Store.active(persisted).budget,150000);
+  assert.equal(persisted.trips[0].expenses[0].unverifiedShares,true);
+  assert.equal(persisted.trips[0].expenses[0].shares,undefined);
+});
