@@ -4,7 +4,7 @@ TrailTab is a Smart Group Expense Splitter with a Munnar travel-journal theme. I
 
 ## Run the prototype
 
-1. Extract the ZIP.
+1. Download and extract the ZIP.
 2. Open `dist/index.html` in a modern browser. All styles, scripts and artwork are included.
 3. If the browser restricts LocalStorage when opening HTML files directly, serve the folder over localhost. From the extracted `TrailTab` folder, run `python -m http.server 8000 --directory dist` (or `py -m http.server 8000 --directory dist` on Windows), then open [http://localhost:8000](http://localhost:8000).
 
