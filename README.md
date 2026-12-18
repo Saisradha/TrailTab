@@ -2,11 +2,13 @@
 
 TrailTab is a Smart Group Expense Splitter with a Munnar travel-journal theme. It comes with the four members and four expenses from the HCL Training JavaScript Team Challenge.
 
-## Run the prototype
+## Run Phase 1 locally
 
-1. Download and extract the ZIP.
-2. Open `dist/index.html` in a modern browser. All styles, scripts and artwork are included.
-3. If the browser restricts LocalStorage when opening HTML files directly, serve the folder over localhost. From the extracted `TrailTab` folder, run `python -m http.server 8000 --directory dist` (or `py -m http.server 8000 --directory dist` on Windows), then open [http://localhost:8000](http://localhost:8000).
+1. Download and extract the ZIP, or clone this repository and open the project folder.
+2. Open `dist/index.html` in a modern browser. No `npm install` is needed on this branch.
+3. For a consistent browser storage location, serve the app from the project folder: run `py -m http.server 8000 --directory dist` on Windows, or `python3 -m http.server 8000 --directory dist` on macOS/Linux. Open [http://localhost:8000](http://localhost:8000) and use that same address on later visits.
+
+This `main` branch is the standalone Phase 1 app. The separate [Phase 2 team repository](https://github.com/Archer7788/trial-tab) has its own setup steps and uses a server and MongoDB.
 
 There is no installation or build step. The app saves members, receipts and repayment confirmations in browser LocalStorage. Each browser profile and site address has its own copy. Use **Trip settings → Restore challenge sample** to open a new rehearsal, or **Start an empty trip** to enter a new group. Both preserve existing trips. Use **Saved trips → Open trip** to switch.
 
@@ -68,5 +70,7 @@ The sample, custom split, member form, and browser layouts at 375, 768 and 1200 
 - High-spend detection defaults to 3 times the category mean with at least 3 prior receipts. The multiplier and sample size are configurable in the dependency-free utility.
 
 ## Checks
+
+Use the [manual smoke checklist](docs/manual-checklist.md) to rehearse the app without touching your existing trips.
 
 Run `node --test tests/*.test.js` for accounting, warnings, budgets, legacy migration and trip isolation. Run `node --check dist/js/app.js` (and the same check on the other `dist/js` files) for syntax. There is no build or lint tool configuration in this static project.
