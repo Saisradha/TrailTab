@@ -193,9 +193,7 @@
     const b = Insights.budget(trip, s.net);
     const oldWidth = lastBudgetTrip === trip.id ? lastBudgetWidth : b.visualPercentage;
     lastBudgetTrip = trip.id; lastBudgetWidth = b.visualPercentage;
-    const rounded = Math.round(b.percentage*100)/100;
-    const percentage = rounded === 100 && b.status === "exceeded" ? ">100" :
-      [75,90,100].includes(rounded) && rounded > b.percentage ? "<"+rounded : pct.format(b.percentage);
+    const percentage = esc(Insights.budgetUsageLabel(b));
     const message = {
       normal: "Spending is within budget.",
       approaching: "You have used " + percentage + "% of your trip budget.",

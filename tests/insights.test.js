@@ -83,3 +83,26 @@ test("budget changes follow the supplied net spent; different trips use separate
   assert.equal(Insights.budget(second, 1400000).status, "exceeded");
   assert.equal(first.budget, 2000000);
 });
+
+test("budget display distinguishes tiny spending and rounded warning boundaries", () => {
+  const label = (limit, spent) => Insights.budgetUsageLabel(Insights.budget({ budget: limit }, spent));
+  for (const [limit, spent, expected] of [
+    [2000000, 0, "0"],
+    [2000000, 1, "<0.01"],
+    [2000000, 1499999, "<75"],
+    [2000000, 1500000, "75"],
+    [2000000, 1799999, "<90"],
+    [2000000, 1800000, "90"],
+    [2000000, 1999999, "<100"],
+    [2000000, 2000000, "100"],
+    [2000000, 2000001, ">100"],
+    [2000000, 2200000, "110"],
+    [300, 100, "33.33"],
+    [3200, 100, "3.13"],
+    [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1, "<100"],
+    [1, Number.MAX_SAFE_INTEGER, new Intl.NumberFormat("en-IN").format(BigInt(Number.MAX_SAFE_INTEGER) * 100n)],
+  ]) {
+    assert.equal(label(limit, spent), expected, `${spent}/${limit}`);
+  }
+  assert.equal(Insights.budgetUsageLabel(Insights.budget({}, 200)), "");
+});

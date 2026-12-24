@@ -90,7 +90,25 @@ const Insights = (() => {
     };
   }
 
-  return { defaults, detect, validateBudget, budget };
+  // Format the percentage from integer paise, not its floating-point approximation.
+  // Do not make a nonzero expense look like zero or round across warning limits.
+  function budgetUsageLabel(state) {
+    if (!state.configured) return "";
+    const spent = BigInt(state.spent);
+    const limit = BigInt(state.limit);
+    const rounded = (spent * 10000n + limit / 2n) / limit;
+    if (spent > 0n && rounded === 0n) return "<0.01";
+    if (rounded === 10000n && spent > limit) return ">100";
+    for (const threshold of [75n, 90n, 100n]) {
+      if (rounded === threshold * 100n && spent * 100n < limit * threshold)
+        return "<" + threshold;
+    }
+    const whole = new Intl.NumberFormat("en-IN").format(rounded / 100n);
+    const fraction = String(rounded % 100n).padStart(2, "0").replace(/0+$/, "");
+    return whole + (fraction ? "." + fraction : "");
+  }
+
+  return { defaults, detect, validateBudget, budget, budgetUsageLabel };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = Insights;
