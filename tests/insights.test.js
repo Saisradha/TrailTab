@@ -106,3 +106,25 @@ test("budget display distinguishes tiny spending and rounded warning boundaries"
   }
   assert.equal(Insights.budgetUsageLabel(Insights.budget({}, 200)), "");
 });
+
+test("editing respects the original receipt time, including unknown legacy dates", () => {
+  const original = { ...hotel, id: "edit", createdAt: "2026-12-09T10:00:00Z" };
+  const trip = { expenses: [original, hotel] };
+  const options = { excludeId: original.id };
+  assert.equal(Insights.detect(trip, proposed, options).duplicate, null,
+    "a fresh edit timestamp must not make a day-old expense look duplicated");
+  original.createdAt = "2026-12-10T09:59:00Z";
+  assert.equal(Insights.detect(trip, proposed, options).duplicate, hotel);
+  original.createdAt = undefined;
+  assert.equal(Insights.detect(trip, proposed, options).duplicate, null,
+    "a missing historical timestamp must not be invented");
+});
+
+test("compares the closest matching expense when several candidates exist", () => {
+  const closest = { ...hotel, id: "closer", createdAt: "2026-12-10T10:04:00Z" };
+  const unrelated = { ...hotel, id: "other", total: 450001, createdAt: proposed.createdAt };
+  const expenses = [hotel, unrelated, closest];
+  assert.equal(Insights.detect({ expenses }, proposed).duplicate, closest);
+  assert.deepEqual(expenses.map(e => e.id), ["old", "other", "closer"],
+    "detecting a match does not reorder the ledger");
+});

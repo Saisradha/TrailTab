@@ -19,7 +19,9 @@ const Insights = (() => {
   function detect(trip, draft, options = {}) {
     const { now, multiplier = defaults.multiplier, minHistory = defaults.minHistory } = options;
     const excludeId = options.excludeId ?? draft.id;
-    const reference = timestamp(now ?? draft.createdAt ?? Date.now());
+    // An edit compares the original entry time, not the time the form was saved.
+    const original = trip.expenses.find((expense) => expense.id === excludeId);
+    const reference = timestamp(now ?? (original ? original.createdAt : draft.createdAt ?? Date.now()));
     const title = textKey(draft.description);
     const peers = trip.expenses.filter((expense) =>
       expense.id !== excludeId &&
@@ -27,16 +29,19 @@ const Insights = (() => {
       Number.isSafeInteger(expense.total) &&
       expense.total > 0
     );
-    const duplicate = Number.isFinite(reference) && title
-      ? peers.find((expense) => {
-        const recorded = timestamp(expense.createdAt);
-        return Number.isFinite(recorded) &&
-          Math.abs(reference - recorded) <= defaults.windowMs &&
-          expense.total === draft.total &&
-          expense.payer === draft.payer &&
-          textKey(expense.description) === title;
-      }) ?? null
-      : null;
+    let duplicate = null;
+    let nearest = Infinity;
+    if (Number.isFinite(reference) && title) {
+      for (const expense of peers) {
+        const distance = Math.abs(reference - timestamp(expense.createdAt));
+        if (distance <= defaults.windowMs && distance < nearest &&
+            expense.total === draft.total && expense.payer === draft.payer &&
+            textKey(expense.description) === title) {
+          duplicate = expense;
+          nearest = distance;
+        }
+      }
+    }
 
     const required = Number.isSafeInteger(minHistory) && minHistory >= 1
       ? minHistory

@@ -548,6 +548,7 @@
   function saveExpense(input, confirmed = false) {
     const existing = editTarget();
     const draft = Ledger.buildExpense({...trip,members:expenseMembers()}, input, Boolean(existing));
+    if (existing) draft.createdAt = existing.createdAt;
     const signal = Insights.detect(trip, draft, {excludeId:editExpenseId});
     if (!confirmed && (signal.duplicate || signal.high)) {
       expenseDraft = input;
