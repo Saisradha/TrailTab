@@ -559,8 +559,8 @@
         (signal.duplicate ? "<p>This expense looks similar to an existing expense. Are you sure you want to continue?</p>" : "")+
         (signal.high ? "<p>This expense is significantly higher than your usual spending in this category.</p>" : "")+
         '<dl class="detail-list expense-comparison">'+(signal.duplicate ? line("Existing expense",signal.duplicate) : "")+
-        line("New entry",draft)+(signal.high ? '<div><dt>Category average</dt><dd>'+money(Math.round(signal.average))+'</dd></div>' : "") +
-        '</dl><div class="form-actions">'+btn("close","Cancel","outline")+btn("expense-revise","Edit Expense","outline")+btn("expense-continue","Add Anyway")+'</div>');
+        line(existing ? "Proposed changes" : "New entry",draft)+(signal.high ? '<div><dt>Category average</dt><dd>'+money(Math.round(signal.average))+'</dd></div>' : "") +
+        '</dl><div class="form-actions">'+btn("close","Cancel","outline")+btn("expense-revise",existing ? "Revise Changes" : "Edit Expense","outline")+btn("expense-continue",existing ? "Save Changes Anyway" : "Add Anyway")+'</div>');
       return;
     }
     commit((t) => {Ledger.saveExpense(t,input,editExpenseId);});

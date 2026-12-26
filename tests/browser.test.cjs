@@ -163,6 +163,8 @@ async function run() {
     assert.equal(await isOpen(),false);
     await addExpense("Travel snacks",500,"Food");
     assert.match(await visible(),/looks similar/);
+    assert.match(await visible(), /New entry/);
+    assert.equal(await evaluate("document.querySelector('#dialog [data-action=expense-continue]').textContent.trim()"),"Add Anyway");
     await screenshot("02-expense-detective");
     await click('#dialog [data-action="close"]',"Cancel");
     await nav("expenses");
@@ -173,10 +175,41 @@ async function run() {
     assert.equal(await isOpen(),false);
     await addExpense("Supper",400,"Food");
     assert.equal(await isOpen(),false);
+    // Editing into a duplicate must clearly confirm a change, not a new receipt.
+    const activeExpenses = async () => {
+      const book = await storage();
+      return book.trips.find(t => t.id === book.activeTripId).expenses;
+    };
+    const beforeEdit = await activeExpenses();
+    const supper = beforeEdit.find(e => e.description === "Supper");
+    assert.ok(supper);
+    const prepareDuplicateEdit = async () => {
+      await openReceipt("Supper"); await action("expense-edit");
+      await fill("#expense-form [name=description]", "Travel snacks");
+      await fill("#expense-form [name=amount]", "500");
+      await submit("#expense-form");
+      assert.match(await title(), /Expense Detective/);
+      assert.match(await visible(), /Proposed changes/);
+      assert.equal(await evaluate("document.querySelector('#dialog [data-action=expense-continue]').textContent.trim()"), "Save Changes Anyway");
+      assert.equal(await evaluate("document.querySelector('#dialog [data-action=expense-revise]').textContent.trim()"), "Revise Changes");
+    };
+    await prepareDuplicateEdit();
+    await click('#dialog [data-action="close"]', "Cancel");
+    assert.deepEqual(await activeExpenses(), beforeEdit);
+    await prepareDuplicateEdit();
+    await action("expense-revise");
+    assert.equal(await evaluate("document.querySelector('#expense-form [name=description]').value"),"Travel snacks");
+    await submit("#expense-form"); await action("expense-continue");
+    const afterEdit = await activeExpenses();
+    assert.equal(afterEdit.length, beforeEdit.length);
+    const edited = afterEdit.find(e => e.id === supper.id);
+    assert.equal(edited.createdAt, supper.createdAt);
+    assert.equal(edited.description, "Travel snacks");
+    assert.equal(edited.total, 50000);
     await addExpense("Huge catering",10000,"Food");
     assert.match(await visible(),/significantly higher/);
     await click('#dialog [data-action="close"]',"Cancel");
-    console.log("PASS: Duplicate warning/cancel/override, safe edit, and high expense warning.");
+    console.log("PASS: Duplicate warning/cancel/override, safe edit with duplicate confirmation, and high expense warning.");
 
     // Run the requested settled-refund case in a separate trip.
     await action("tools"); await action("new-form"); await fill("#trip-form [name=title]","Refund pilot");
