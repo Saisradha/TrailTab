@@ -11,7 +11,9 @@ const TripStore = (() => {
       new Set(e.shares.map((s) => s?.member)).size === e.shares.length &&
       e.shares.every((s) => s && members.has(s.member) &&
         [s.amount, s.base, s.extra].every(valid) && s.base + s.extra === s.amount) &&
-      e.shares.reduce((n, s) => n + BigInt(s.amount), 0n) === BigInt(e.total);
+      e.shares.reduce((n, s) => n + BigInt(s.amount), 0n) === BigInt(e.total) &&
+      e.shares.reduce((n, s) => n + BigInt(s.base), 0n) === BigInt(e.base) &&
+      e.shares.reduce((n, s) => n + BigInt(s.extra), 0n) === BigInt(e.surcharge);
   }
   function normalizeTrip(t, id) {
     check(t && t.version === 1 && typeof t.title === "string" && t.title.trim() &&

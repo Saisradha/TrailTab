@@ -91,3 +91,27 @@ test("reload rejects duplicate or missing reversal targets", () => {
   Store.active(missing).reversals[0].transactionId = "missing-payment";
   assert.throws(() => Store.parse(JSON.stringify(missing)), /Invalid saved trip/);
 });
+
+test("reload verifies receipt base and surcharge allocations independently", () => {
+  const trip = Ledger.sample();
+  const payer = trip.members[0].id;
+  const taxed = Ledger.addExpense(trip, {
+    description: "Cafe", amount: "100", payer, category: "Food",
+    type: "Equal", rate: "10",
+  });
+  const book = Store.create(trip);
+  const valid = Store.active(Store.parse(JSON.stringify(book)));
+  assert.deepEqual(valid.expenses.find(e => e.id === taxed.id), taxed);
+
+  // Preserve the per-person and receipt totals, but corrupt the tax breakdown.
+  const invalid = JSON.parse(JSON.stringify(book));
+  const receipt = Store.active(invalid).expenses.find(e => e.id === taxed.id);
+  receipt.shares[0].base -= 1;
+  receipt.shares[0].extra += 1;
+  const restored = Store.active(Store.parse(JSON.stringify(invalid)));
+  assert.equal(restored.expenses.find(e => e.id === taxed.id).unverifiedShares, true);
+  const summary = Ledger.summary(restored);
+  assert.equal(summary.total, Ledger.summary(trip).total);
+  assert.equal(summary.unallocated, taxed.total);
+  assert.equal(summary.unverifiedExpenses, 1);
+});
